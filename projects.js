@@ -7,6 +7,8 @@
    tự động cập nhật!
    ========================================================================== */
 
+'use strict';
+
 window.PROJECTS = [
   {
     title: 'PC Cleaner by dmir3r',

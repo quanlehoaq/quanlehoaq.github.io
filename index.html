@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' 'sha256-SBY2IODJgK+qt6uGFcSNTdwLYxsevk3Lq7PD/6XGuB8=' https://cdn.tailwindcss.com/3.4.17 https://unpkg.com/lucide@1.85.0/dist/umd/lucide.min.js; script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; media-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>Lê Hoàng Quân (dmir3r_) — Computer Science @ TDTU | Portfolio v2</title>
   <meta name="description" content="Portfolio cá nhân của Lê Hoàng Quân (dmir3r_) — Sinh viên Khoa học Máy tính (Computer Science) tại Đại học Tôn Đức Thắng (TDTU). Dự án, Tech Stack, Interactive Shell & Lo-Fi Focus Studio." />
   <meta name="theme-color" content="#070b14" />
@@ -22,25 +27,19 @@
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" referrerpolicy="no-referrer" />
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['"Plus Jakarta Sans"', '"Inter"', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'monospace'],
-          },
-        },
-      },
-    };
-  </script>
+  <!-- Tailwind CSS CDN (pinned; cdn.tailwindcss.com lacks CORS headers for SRI) -->
+  <script src="https://cdn.tailwindcss.com/3.4.17" referrerpolicy="no-referrer"></script>
+  <script>tailwind.config = { theme: { extend: { fontFamily: { sans: ['"Plus Jakarta Sans"', '"Inter"', 'sans-serif'], mono: ['"JetBrains Mono"', 'monospace'] } } } };</script>
 
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Lucide Icons (pinned with SRI) -->
+  <script
+    src="https://unpkg.com/lucide@1.85.0/dist/umd/lucide.min.js"
+    integrity="sha384-Kh9++4udz4MtIkBms0wOR5+TTNeUgnyX9IGYS97DBMDkWmxB2AZrNmYowuxrBmKD"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  ></script>
 
   <!-- Custom Styles -->
   <link rel="stylesheet" href="./styles.css" />

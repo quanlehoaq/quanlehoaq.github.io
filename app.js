@@ -5,7 +5,182 @@
              Supercharged LHQ-OS v3.0 Shell, Command Palette (Ctrl+K), Matrix
    ========================================================================== */
 
+'use strict';
+
 document.addEventListener('DOMContentLoaded', () => {
+  /* ------------------------------------------------------------------------
+   * SECURITY & DOM SANITIZATION HELPERS
+   * ------------------------------------------------------------------------ */
+  const ALLOWED_LANGS = new Set(['vi', 'en']);
+  const ALLOWED_THEMES = new Set(['dark', 'light']);
+  const ALLOWED_SKILL_FILTERS = new Set(['all', 'dev', 'foundations', 'tools']);
+  const ALLOWED_I18N_TAGS = new Set(['STRONG', 'SPAN']);
+  const SAFE_CLASS_RE = /^[a-zA-Z0-9\s\-_:\/\[\].]+$/;
+
+  function safeStorageGet(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // Ignore storage failures (private browsing / restricted storage)
+    }
+  }
+
+  function sanitizeLang(val) {
+    return ALLOWED_LANGS.has(val) ? val : 'vi';
+  }
+
+  function sanitizeTheme(val) {
+    return ALLOWED_THEMES.has(val) ? val : 'dark';
+  }
+
+  function sanitizeSkillFilter(val) {
+    return ALLOWED_SKILL_FILTERS.has(val) ? val : 'all';
+  }
+
+  function sanitizeIconName(name, fallback = 'circle') {
+    if (typeof name !== 'string') return fallback;
+    const trimmed = name.trim();
+    return /^[a-z0-9-]+$/i.test(trimmed) ? trimmed : fallback;
+  }
+
+  function clampPercent(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return 0;
+    return Math.max(0, Math.min(100, num));
+  }
+
+  function sanitizeUserInput(str, maxLen = 500) {
+    if (typeof str !== 'string') return '';
+    return str.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+  }
+
+  function sanitizeUrl(url, { allowRelative = true } = {}) {
+    if (typeof url !== 'string') return '';
+    if (/[\u0000-\u001F\u007F]/.test(url)) return '';
+    const trimmed = url.trim();
+    if (!trimmed) return '';
+    // Reject protocol-relative and backslash tricks (//evil.com, /\evil.com, \\evil.com)
+    if (trimmed.startsWith('//') || trimmed.startsWith('\\') || trimmed.startsWith('/\\')) {
+      return '';
+    }
+
+    const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+    if (hasScheme) {
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : '';
+      } catch {
+        return '';
+      }
+    }
+
+    if (!allowRelative) return '';
+
+    try {
+      const dummyBase = 'https://dmir3r.invalid/portfolio/';
+      const parsed = new URL(trimmed, dummyBase);
+      if (parsed.origin !== 'https://dmir3r.invalid' || parsed.protocol !== 'https:') {
+        return '';
+      }
+      return trimmed;
+    } catch {
+      return '';
+    }
+  }
+
+  function createEl(tag, className = '', text = '') {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== '') el.textContent = text;
+    return el;
+  }
+
+  function createLucideIcon(name, className, fallback = 'circle') {
+    const icon = document.createElement('i');
+    icon.setAttribute('data-lucide', sanitizeIconName(name, fallback));
+    if (className) icon.className = className;
+    return icon;
+  }
+
+  function createExternalLink(href, className = '') {
+    const a = document.createElement('a');
+    a.setAttribute('href', href);
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener noreferrer');
+    if (className) a.className = className;
+    return a;
+  }
+
+  function openSafeExternalUrl(url) {
+    const safeUrl = sanitizeUrl(url, { allowRelative: false });
+    if (!safeUrl) return;
+    const win = window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    if (win) win.opener = null;
+  }
+
+  async function writeClipboardText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (!ok) throw new Error('Clipboard copy failed');
+  }
+
+  // Strictly allow only <strong> and <span> with validated utility classes from i18n
+  function setSafeI18nContent(el, val) {
+    if (!el || typeof val !== 'string') return;
+    if (!val.includes('<') && !val.includes('&')) {
+      el.textContent = val;
+      return;
+    }
+    if (typeof DOMParser === 'undefined') {
+      el.textContent = val;
+      return;
+    }
+    try {
+      const doc = new DOMParser().parseFromString(val, 'text/html');
+      const frag = document.createDocumentFragment();
+
+      const appendSanitized = (sourceNode, targetParent) => {
+        sourceNode.childNodes.forEach((child) => {
+          if (child.nodeType === Node.TEXT_NODE) {
+            targetParent.appendChild(document.createTextNode(child.nodeValue || ''));
+          } else if (child.nodeType === Node.ELEMENT_NODE && ALLOWED_I18N_TAGS.has(child.tagName)) {
+            const safeNode = document.createElement(child.tagName.toLowerCase());
+            const cls = child.getAttribute('class');
+            if (cls && SAFE_CLASS_RE.test(cls)) {
+              safeNode.setAttribute('class', cls);
+            }
+            appendSanitized(child, safeNode);
+            targetParent.appendChild(safeNode);
+          }
+        });
+      };
+
+      appendSanitized(doc.body, frag);
+      el.replaceChildren(frag);
+    } catch {
+      el.textContent = val;
+    }
+  }
+
   const safeCreateIcons = () => {
     try {
       if (window.lucide) window.lucide.createIcons();
@@ -227,7 +402,7 @@ document.addEventListener('DOMContentLoaded', () => {
     },
   };
 
-  let currentLang = localStorage.getItem('dmir3r_lang') || 'vi';
+  let currentLang = sanitizeLang(safeStorageGet('dmir3r_lang'));
   let currentSkillFilter = 'all';
 
   /* ------------------------------------------------------------------------
@@ -257,12 +432,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const moonIcon = document.getElementById('theme-icon-moon');
 
   function applyTheme(theme) {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('dmir3r_theme', theme);
+    const safeTheme = sanitizeTheme(theme);
+    document.documentElement.setAttribute('data-theme', safeTheme);
+    safeStorageSet('dmir3r_theme', safeTheme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#070b14' : '#f4f7fb');
+    if (metaTheme) metaTheme.setAttribute('content', safeTheme === 'dark' ? '#070b14' : '#f4f7fb');
     if (sunIcon && moonIcon) {
-      if (theme === 'dark') {
+      if (safeTheme === 'dark') {
         sunIcon.classList.remove('hidden');
         moonIcon.classList.add('hidden');
       } else {
@@ -272,7 +448,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  const savedTheme = localStorage.getItem('dmir3r_theme') || 'dark';
+  const savedTheme = sanitizeTheme(safeStorageGet('dmir3r_theme'));
   applyTheme(savedTheme);
 
   function toggleTheme() {
@@ -293,15 +469,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const langToggleBtn = document.getElementById('lang-toggle-btn');
 
   function applyLanguage(lang) {
-    currentLang = lang;
-    localStorage.setItem('dmir3r_lang', lang);
-    document.documentElement.lang = lang;
-    if (langToggleBtn) langToggleBtn.textContent = lang.toUpperCase();
+    const safeLang = sanitizeLang(lang);
+    currentLang = safeLang;
+    safeStorageSet('dmir3r_lang', safeLang);
+    document.documentElement.lang = safeLang;
+    if (langToggleBtn) langToggleBtn.textContent = safeLang.toUpperCase();
 
+    const dict = i18n[safeLang];
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const key = el.getAttribute('data-i18n');
-      const val = i18n[lang]?.[key];
-      if (val) el.innerHTML = val;
+      if (key && Object.hasOwn(dict, key)) {
+        setSafeI18nContent(el, dict[key]);
+      }
     });
 
     renderSkills(currentSkillFilter);
@@ -517,8 +696,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const key = chip.getAttribute('data-hw');
       hwChips.forEach((c) => c.classList.remove('border-emerald-500/40', 'ring-1', 'ring-emerald-400/40'));
       chip.classList.add('border-emerald-500/40', 'ring-1', 'ring-emerald-400/40');
-      if (hwDetailEl && hwDescriptions[key]) {
-        hwDetailEl.textContent = hwDescriptions[key][currentLang];
+      if (hwDetailEl && key && Object.hasOwn(hwDescriptions, key)) {
+        hwDetailEl.textContent = hwDescriptions[key][currentLang] || '';
       }
     });
   });
@@ -600,8 +779,15 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('Trình duyệt không hỗ trợ Web Audio API.');
       return;
     }
-    if (!audioCtx) audioCtx = new AudioContextClass();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+    try {
+      if (!audioCtx) audioCtx = new AudioContextClass();
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    } catch {
+      showToast('Không thể khởi tạo Web Audio API.');
+      return;
+    }
 
     isPlaying = true;
     audioEq?.classList.add('eq-playing');
@@ -770,57 +956,83 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderSkills(filter = 'all') {
     if (!skillsGrid) return;
-    currentSkillFilter = filter;
-    const filtered = filter === 'all' ? skillsData : skillsData.filter((s) => s.category === filter);
+    const safeFilter = sanitizeSkillFilter(filter);
+    currentSkillFilter = safeFilter;
+    const filtered = safeFilter === 'all' ? skillsData : skillsData.filter((s) => s.category === safeFilter);
 
-    skillsGrid.innerHTML = filtered
-      .map((skill) => {
-        const isEmerald = skill.accent === 'emerald';
-        const iconStyle = isEmerald
-          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-          : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-400';
-        const barGradient =
-          skill.barColor === 'red'
-            ? 'from-red-600 to-rose-400 shadow-[0_0_10px_rgba(239,68,68,0.55)]'
-            : isEmerald
-            ? 'from-emerald-500 to-teal-400'
-            : 'from-cyan-500 to-emerald-400';
+    const cards = filtered.map((skill) => {
+      const isEmerald = skill.accent === 'emerald';
+      const iconStyle = isEmerald
+        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+        : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-400';
+      const barGradient =
+        skill.barColor === 'red'
+          ? 'from-red-600 to-rose-400 shadow-[0_0_10px_rgba(239,68,68,0.55)]'
+          : isEmerald
+          ? 'from-emerald-500 to-teal-400'
+          : 'from-cyan-500 to-emerald-400';
 
-        return `
-          <article class="spotlight-card surface-card border p-5 rounded-2xl flex flex-col justify-between group">
-            <div>
-              <div class="flex items-center justify-between gap-2 mb-3.5">
-                <div class="w-10 h-10 rounded-xl border ${iconStyle} flex items-center justify-center">
-                  <i data-lucide="${skill.icon}" class="w-5 h-5"></i>
-                </div>
-                <div class="flex items-center gap-1.5">
-                  <span class="font-mono text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                    ${skill.levelLabel}
-                  </span>
-                  <span class="font-mono text-[10px] px-2 py-0.5 rounded-md surface-elevated text-faint-custom border">
-                    ${skill.tag[currentLang]}
-                  </span>
-                </div>
-              </div>
-              <h3 class="font-bold text-base text-heading group-hover:text-emerald-400 transition-colors mb-1.5">${skill.name}</h3>
-              <p class="text-xs sm:text-sm text-muted-custom leading-relaxed mb-4">${skill.desc[currentLang]}</p>
-            </div>
-            <div class="pt-3 border-t border-subtle">
-              <div class="h-1.5 w-full rounded-full surface-elevated overflow-hidden">
-                <div class="h-full rounded-full bg-gradient-to-r ${barGradient}" style="width: ${skill.levelPct}%"></div>
-              </div>
-            </div>
-          </article>
-        `;
-      })
-      .join('');
+      const article = createEl(
+        'article',
+        'spotlight-card surface-card border p-5 rounded-2xl flex flex-col justify-between group'
+      );
 
+      const topWrap = document.createElement('div');
+      const headerRow = createEl('div', 'flex items-center justify-between gap-2 mb-3.5');
+
+      const iconWrap = createEl(
+        'div',
+        `w-10 h-10 rounded-xl border ${iconStyle} flex items-center justify-center`
+      );
+      iconWrap.appendChild(createLucideIcon(skill.icon, 'w-5 h-5', 'code-2'));
+
+      const badgesWrap = createEl('div', 'flex items-center gap-1.5');
+      badgesWrap.append(
+        createEl(
+          'span',
+          'font-mono text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20',
+          String(skill.levelLabel || '')
+        ),
+        createEl(
+          'span',
+          'font-mono text-[10px] px-2 py-0.5 rounded-md surface-elevated text-faint-custom border',
+          resolveText(skill.tag)
+        )
+      );
+
+      headerRow.append(iconWrap, badgesWrap);
+
+      const titleEl = createEl(
+        'h3',
+        'font-bold text-base text-heading group-hover:text-emerald-400 transition-colors mb-1.5',
+        String(skill.name || '')
+      );
+      const descEl = createEl(
+        'p',
+        'text-xs sm:text-sm text-muted-custom leading-relaxed mb-4',
+        resolveText(skill.desc)
+      );
+
+      topWrap.append(headerRow, titleEl, descEl);
+
+      const barOuterWrap = createEl('div', 'pt-3 border-t border-subtle');
+      const barTrack = createEl('div', 'h-1.5 w-full rounded-full surface-elevated overflow-hidden');
+      const barFill = createEl('div', `h-full rounded-full bg-gradient-to-r ${barGradient}`);
+      barFill.style.width = `${clampPercent(skill.levelPct)}%`;
+      barTrack.appendChild(barFill);
+      barOuterWrap.appendChild(barTrack);
+
+      article.append(topWrap, barOuterWrap);
+      return article;
+    });
+
+    skillsGrid.replaceChildren(...cards);
     safeCreateIcons();
   }
 
   filterBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const selected = btn.getAttribute('data-filter');
+      const selected = sanitizeSkillFilter(btn.getAttribute('data-filter'));
       filterBtns.forEach((b) => {
         b.setAttribute('aria-selected', 'false');
         b.className = 'skill-filter-btn px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all text-muted-custom border border-transparent hover:text-heading';
@@ -840,19 +1052,35 @@ document.addEventListener('DOMContentLoaded', () => {
   const defaultProjectIcons = ['globe', 'sparkles', 'network', 'terminal', 'cpu', 'folder-git-2'];
 
   function getProjectsList() {
-    return Array.isArray(window.PROJECTS) ? window.PROJECTS : [];
+    if (!Array.isArray(window.PROJECTS)) return [];
+    return window.PROJECTS.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
   }
 
   function resolveText(val) {
     if (!val) return '';
-    return typeof val === 'string' ? val : val[currentLang] || val.vi || val.en || '';
+    if (typeof val === 'string') return val;
+    if (typeof val === 'object') {
+      const localized = Object.hasOwn(val, currentLang) ? val[currentLang] : undefined;
+      const fallback = localized || (Object.hasOwn(val, 'vi') ? val.vi : undefined) || (Object.hasOwn(val, 'en') ? val.en : '');
+      return typeof fallback === 'string' ? fallback : '';
+    }
+    return '';
   }
 
-  function safeHref(url) {
-    if (typeof url !== 'string') return '';
-    const trimmed = url.trim();
-    if (!trimmed) return '';
-    return /^https?:\/\//i.test(trimmed) ? escapeHTML(trimmed) : '';
+  function createGitHubSvgIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'w-3 h-3');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute(
+      'd',
+      'M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z'
+    );
+    svg.appendChild(path);
+    return svg;
   }
 
   function renderProjects() {
@@ -866,147 +1094,210 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (projectsQuickNav) {
-      projectsQuickNav.innerHTML = list
-        .map((p, idx) => {
-          const icon = escapeHTML(p.icon || defaultProjectIcons[idx % defaultProjectIcons.length]);
-          const title = escapeHTML(resolveText(p.title));
-          return `
-            <button
-              type="button"
-              data-project-jump="project-row-${idx}"
-              title="${title}"
-              aria-label="${title}"
-              class="w-7 h-7 rounded-lg surface-elevated border flex items-center justify-center text-muted-custom hover:text-emerald-400 hover:border-emerald-500/50 transition-all"
-            >
-              <i data-lucide="${icon}" class="w-3.5 h-3.5"></i>
-            </button>
-          `;
-        })
-        .join('');
+      const navButtons = list.map((p, idx) => {
+        const icon = sanitizeIconName(p.icon, defaultProjectIcons[idx % defaultProjectIcons.length]);
+        const title = resolveText(p.title);
+        const btn = createEl(
+          'button',
+          'w-7 h-7 rounded-lg surface-elevated border flex items-center justify-center text-muted-custom hover:text-emerald-400 hover:border-emerald-500/50 transition-all'
+        );
+        btn.type = 'button';
+        btn.setAttribute('data-project-jump', `project-row-${idx}`);
+        btn.setAttribute('title', title);
+        btn.setAttribute('aria-label', title);
+        btn.appendChild(createLucideIcon(icon, 'w-3.5 h-3.5', 'folder-git-2'));
+        return btn;
+      });
+      projectsQuickNav.replaceChildren(...navButtons);
     }
 
     if (list.length === 0) {
-      projectsGrid.innerHTML = `
-        <div class="surface-card border rounded-3xl p-8 text-center font-mono text-sm text-muted-custom">
-          Chưa có dự án nào — mở <span class="text-emerald-400">projects.js</span> để thêm dự án đầu tiên của bạn.
-        </div>
-      `;
+      const emptyBox = createEl(
+        'div',
+        'surface-card border rounded-3xl p-8 text-center font-mono text-sm text-muted-custom'
+      );
+      emptyBox.append(
+        document.createTextNode('Chưa có dự án nào — mở '),
+        createEl('span', 'text-emerald-400', 'projects.js'),
+        document.createTextNode(' để thêm dự án đầu tiên của bạn.')
+      );
+      projectsGrid.replaceChildren(emptyBox);
       return;
     }
 
-    projectsGrid.innerHTML = list
-      .map((p, idx) => {
-        const num = String(idx + 1).padStart(2, '0');
-        const title = escapeHTML(resolveText(p.title));
-        const desc = escapeHTML(resolveText(p.desc));
-        const status = escapeHTML(p.status || 'Project');
-        const category = escapeHTML(resolveText(p.category) || p.status || 'PROJECT');
-        const dateStr = p.date ? escapeHTML(String(p.date)) : '';
-        const icon = escapeHTML(p.icon || defaultProjectIcons[idx % defaultProjectIcons.length]);
-        const tags = Array.isArray(p.tags) ? p.tags : [];
+    const projectCards = list.map((p, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      const title = resolveText(p.title);
+      const desc = resolveText(p.desc);
+      const status = typeof p.status === 'string' && p.status.trim() ? p.status.trim() : 'Project';
+      const category = resolveText(p.category) || status || 'PROJECT';
+      const dateStr = p.date ? String(p.date) : '';
+      const icon = sanitizeIconName(p.icon, defaultProjectIcons[idx % defaultProjectIcons.length]);
+      const tags = Array.isArray(p.tags) ? p.tags : [];
 
-        const liveHref = safeHref(p.liveUrl);
-        const downloadHref = safeHref(p.downloadUrl);
-        const githubHref = safeHref(p.githubUrl);
-        const primaryHref = liveHref || downloadHref || githubHref;
+      const liveHref = sanitizeUrl(p.liveUrl ?? p.live);
+      const downloadHref = sanitizeUrl(p.downloadUrl ?? p.download);
+      const githubHref = sanitizeUrl(p.githubUrl ?? p.github);
+      // Validate image/imageUrl field if present so untrusted schemes are rejected
+      sanitizeUrl(p.imageUrl ?? p.image);
+      const primaryHref = liveHref || downloadHref || githubHref;
 
-        const isLive = String(p.status || '').toLowerCase() === 'live';
-        const statusBadgeStyle = isLive
-          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
-          : 'bg-cyan-500/15 text-cyan-400 border-cyan-500/35';
+      const isLive = status.toLowerCase() === 'live';
+      const statusBadgeStyle = isLive
+        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
+        : 'bg-cyan-500/15 text-cyan-400 border-cyan-500/35';
 
-        const downloadLabelText = escapeHTML(
-          resolveText(p.downloadLabel) || (currentLang === 'en' ? 'Download .exe' : 'Tải .exe')
+      const article = createEl(
+        'article',
+        'project-row spotlight-card surface-card border rounded-3xl px-5 py-6 sm:px-8 sm:py-8 group'
+      );
+      article.id = `project-row-${idx}`;
+
+      const rowContainer = createEl(
+        'div',
+        'flex flex-col lg:flex-row lg:items-center justify-between gap-6 lg:gap-10'
+      );
+
+      // Left Column
+      const leftCol = createEl('div', 'min-w-0 flex-1 space-y-3.5');
+
+      const metaRow = createEl(
+        'div',
+        'flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-wider'
+      );
+      metaRow.append(
+        createEl('span', 'font-bold text-emerald-400', num),
+        createEl('span', 'text-faint-custom', '·'),
+        createEl('span', 'text-muted-custom', category)
+      );
+      if (dateStr) {
+        metaRow.append(
+          createEl('span', 'text-faint-custom', '·'),
+          createEl('span', 'text-faint-custom', dateStr)
         );
-        const downloadLink = downloadHref
-          ? `<a href="${downloadHref}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-mono font-semibold bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500 hover:text-slate-950 transition-all">
-               <i data-lucide="download" class="w-3 h-3"></i>
-               <span>${downloadLabelText}</span>
-             </a>`
-          : '';
+      }
 
-        const shaBtn = p.sha256
-          ? `<button type="button" data-sha="${escapeHTML(p.sha256)}" title="SHA-256: ${escapeHTML(p.sha256)}" class="copy-sha-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono surface-elevated border text-muted-custom hover:text-cyan-400 hover:border-cyan-400/50 transition-colors">
-               <i data-lucide="shield-check" class="w-3 h-3 text-cyan-400"></i>
-               <span>SHA-256</span>
-             </button>`
-          : '';
+      const statusBadge = createEl(
+        'span',
+        `ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${statusBadgeStyle}`
+      );
+      statusBadge.append(
+        createEl('span', `w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400'}`),
+        document.createTextNode(status)
+      );
+      metaRow.appendChild(statusBadge);
 
-        const secondaryGithub =
-          githubHref && primaryHref !== githubHref
-            ? `<a href="${githubHref}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono surface-elevated border text-muted-custom hover:text-heading hover:border-emerald-500/40 transition-colors">
-                 <svg class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
-                 <span>GitHub</span>
-               </a>`
-            : '';
+      const titleRow = createEl('div', 'flex items-center gap-4');
+      const iconTile = createEl(
+        'div',
+        'project-icon-tile w-12 h-12 sm:w-14 sm:h-14 rounded-2xl surface-elevated border flex items-center justify-center text-emerald-400 shrink-0 transition-all duration-300 group-hover:border-emerald-400/60 group-hover:scale-105'
+      );
+      iconTile.appendChild(createLucideIcon(icon, 'w-6 h-6 sm:w-7 sm:h-7', 'folder-git-2'));
 
-        const titleMarkup = primaryHref
-          ? `<a href="${primaryHref}" target="_blank" rel="noopener noreferrer" class="text-2xl sm:text-3xl lg:text-[2.1rem] font-extrabold tracking-tight leading-tight text-heading group-hover:text-emerald-400 transition-colors">
-               ${title}
-             </a>`
-          : `<h3 class="text-2xl sm:text-3xl lg:text-[2.1rem] font-extrabold tracking-tight leading-tight text-heading group-hover:text-emerald-400 transition-colors">
-               ${title}
-             </h3>`;
+      const titleWrap = createEl('div', 'min-w-0');
+      const titleClass =
+        'text-2xl sm:text-3xl lg:text-[2.1rem] font-extrabold tracking-tight leading-tight text-heading group-hover:text-emerald-400 transition-colors';
+      if (primaryHref) {
+        const titleLink = createExternalLink(primaryHref, titleClass);
+        titleLink.textContent = title;
+        titleWrap.appendChild(titleLink);
+      } else {
+        titleWrap.appendChild(createEl('h3', titleClass, title));
+      }
+      titleRow.append(iconTile, titleWrap);
 
-        const arrowAction = primaryHref
-          ? `<a href="${primaryHref}" target="_blank" rel="noopener noreferrer" aria-label="${title}" class="project-arrow-btn w-11 h-11 sm:w-12 sm:h-12 rounded-full border surface-elevated flex items-center justify-center text-muted-custom shrink-0">
-               <i data-lucide="arrow-up-right" class="w-5 h-5 transition-transform duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"></i>
-             </a>`
-          : '';
+      const tagsRow = createEl('div', 'flex flex-wrap items-center gap-1.5 pt-1');
+      tags.forEach((t) => {
+        tagsRow.appendChild(
+          createEl(
+            'span',
+            'px-2.5 py-1 rounded-lg font-mono text-[11px] surface-elevated border text-muted-custom',
+            String(t ?? '')
+          )
+        );
+      });
 
-        return `
-          <article id="project-row-${idx}" class="project-row spotlight-card surface-card border rounded-3xl px-5 py-6 sm:px-8 sm:py-8 group">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6 lg:gap-10">
+      if (downloadHref) {
+        const downloadLabelText =
+          resolveText(p.downloadLabel) || (currentLang === 'en' ? 'Download .exe' : 'Tải .exe');
+        const dlLink = createExternalLink(
+          downloadHref,
+          'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-mono font-semibold bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500 hover:text-slate-950 transition-all'
+        );
+        dlLink.append(
+          createLucideIcon('download', 'w-3 h-3', 'download'),
+          createEl('span', '', downloadLabelText)
+        );
+        tagsRow.appendChild(dlLink);
+      }
 
-              <!-- Left: Meta + Icon & Big Title + Tags -->
-              <div class="min-w-0 flex-1 space-y-3.5">
-                <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-wider">
-                  <span class="font-bold text-emerald-400">${num}</span>
-                  <span class="text-faint-custom">·</span>
-                  <span class="text-muted-custom">${category}</span>
-                  ${dateStr ? `<span class="text-faint-custom">·</span><span class="text-faint-custom">${dateStr}</span>` : ''}
-                  <span class="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${statusBadgeStyle}">
-                    <span class="w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400'}"></span>
-                    ${status}
-                  </span>
-                </div>
+      if (typeof p.sha256 === 'string' && p.sha256.trim()) {
+        const sha = p.sha256.trim();
+        const shaBtn = createEl(
+          'button',
+          'copy-sha-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono surface-elevated border text-muted-custom hover:text-cyan-400 hover:border-cyan-400/50 transition-colors'
+        );
+        shaBtn.type = 'button';
+        shaBtn.setAttribute('data-sha', sha);
+        shaBtn.setAttribute('title', `SHA-256: ${sha}`);
+        shaBtn.append(
+          createLucideIcon('shield-check', 'w-3 h-3 text-cyan-400', 'shield-check'),
+          createEl('span', '', 'SHA-256')
+        );
+        tagsRow.appendChild(shaBtn);
+      }
 
-                <div class="flex items-center gap-4">
-                  <div class="project-icon-tile w-12 h-12 sm:w-14 sm:h-14 rounded-2xl surface-elevated border flex items-center justify-center text-emerald-400 shrink-0 transition-all duration-300 group-hover:border-emerald-400/60 group-hover:scale-105">
-                    <i data-lucide="${icon}" class="w-6 h-6 sm:w-7 sm:h-7"></i>
-                  </div>
-                  <div class="min-w-0">
-                    ${titleMarkup}
-                  </div>
-                </div>
+      if (githubHref && primaryHref !== githubHref) {
+        const ghLink = createExternalLink(
+          githubHref,
+          'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono surface-elevated border text-muted-custom hover:text-heading hover:border-emerald-500/40 transition-colors'
+        );
+        ghLink.append(createGitHubSvgIcon(), createEl('span', '', 'GitHub'));
+        tagsRow.appendChild(ghLink);
+      }
 
-                <div class="flex flex-wrap items-center gap-1.5 pt-1">
-                  ${tags.map((t) => `<span class="px-2.5 py-1 rounded-lg font-mono text-[11px] surface-elevated border text-muted-custom">${escapeHTML(t)}</span>`).join('')}
-                  ${downloadLink}${shaBtn}${secondaryGithub}
-                </div>
-              </div>
+      leftCol.append(metaRow, titleRow, tagsRow);
 
-              <!-- Right: Description + Circular Arrow CTA -->
-              <div class="flex items-center justify-between lg:justify-end gap-5 sm:gap-7 lg:max-w-md shrink-0 pt-4 lg:pt-0 border-t lg:border-t-0 border-subtle">
-                <p class="text-xs sm:text-sm text-muted-custom leading-relaxed lg:text-right max-w-sm">
-                  ${desc}
-                </p>
-                ${arrowAction}
-              </div>
+      // Right Column
+      const rightCol = createEl(
+        'div',
+        'flex items-center justify-between lg:justify-end gap-5 sm:gap-7 lg:max-w-md shrink-0 pt-4 lg:pt-0 border-t lg:border-t-0 border-subtle'
+      );
+      rightCol.appendChild(
+        createEl('p', 'text-xs sm:text-sm text-muted-custom leading-relaxed lg:text-right max-w-sm', desc)
+      );
 
-            </div>
-          </article>
-        `;
-      })
-      .join('');
+      if (primaryHref) {
+        const arrowLink = createExternalLink(
+          primaryHref,
+          'project-arrow-btn w-11 h-11 sm:w-12 sm:h-12 rounded-full border surface-elevated flex items-center justify-center text-muted-custom shrink-0'
+        );
+        arrowLink.setAttribute('aria-label', title);
+        arrowLink.appendChild(
+          createLucideIcon(
+            'arrow-up-right',
+            'w-5 h-5 transition-transform duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5',
+            'arrow-up-right'
+          )
+        );
+        rightCol.appendChild(arrowLink);
+      }
 
+      rowContainer.append(leftCol, rightCol);
+      article.appendChild(rowContainer);
+      return article;
+    });
+
+    projectsGrid.replaceChildren(...projectCards);
     safeCreateIcons();
   }
 
   projectsQuickNav?.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-project-jump]');
     if (!btn) return;
-    const row = document.getElementById(btn.getAttribute('data-project-jump'));
+    const rowId = btn.getAttribute('data-project-jump');
+    if (!rowId || !/^project-row-\d+$/.test(rowId)) return;
+    const row = document.getElementById(rowId);
     if (!row) return;
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
     row.classList.add('is-highlighted');
@@ -1019,7 +1310,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const sha = btn.getAttribute('data-sha');
     if (!sha) return;
     try {
-      await navigator.clipboard.writeText(sha);
+      await writeClipboardText(sha);
       showToast(currentLang === 'en' ? 'Copied SHA-256 checksum!' : 'Đã sao chép mã kiểm tra SHA-256!');
     } catch {
       showToast(`SHA-256: ${sha.slice(0, 16)}...`);
@@ -1035,18 +1326,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const terminalInput = document.getElementById('terminal-input');
   const termChips = document.querySelectorAll('.term-chip');
 
+  const MAX_HISTORY_ENTRIES = 50;
+  const MAX_TERMINAL_ENTRIES = 80;
   const commandHistory = [];
   let historyPointer = -1;
-
-  function escapeHTML(str) {
-    return str.replace(/[&<>"']/g, (m) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[m]));
-  }
 
   // Matrix Rain Easter Egg
   const matrixCanvas = document.getElementById('matrix-canvas');
@@ -1056,6 +1339,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function triggerMatrix() {
     if (!matrixCanvas) return;
     const ctx = matrixCanvas.getContext('2d');
+    if (!ctx) return;
     matrixCanvas.width = window.innerWidth;
     matrixCanvas.height = window.innerHeight;
     matrixCanvas.classList.add('active');
@@ -1086,165 +1370,234 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 3600);
   }
 
+  function buildLabeledLines(rows, containerClass = 'space-y-1.5 text-slate-300') {
+    const wrap = createEl('div', containerClass);
+    rows.forEach(([label, labelClass, text, textClass]) => {
+      const row = document.createElement('div');
+      if (label) row.appendChild(createEl('span', labelClass, label));
+      if (textClass) {
+        row.appendChild(createEl('span', textClass, text));
+      } else {
+        row.appendChild(document.createTextNode(text));
+      }
+      wrap.appendChild(row);
+    });
+    return wrap;
+  }
+
   const terminalCommands = {
-    help: () => `
-      <div class="space-y-1 text-slate-300">
-        <div class="text-emerald-400 font-semibold mb-1">LHQ-OS v3.0 — Danh sách lệnh khả dụng:</div>
-        <div><span class="text-cyan-300 inline-block w-24">neofetch</span> — Hiển thị thông số hệ thống &amp; ASCII art</div>
-        <div><span class="text-cyan-300 inline-block w-24">whoami</span> — Thông tin tổng quan về Lê Hoàng Quân</div>
-        <div><span class="text-cyan-300 inline-block w-24">education</span> — Học vấn &amp; chuyên ngành Khoa học Máy tính</div>
-        <div><span class="text-cyan-300 inline-block w-24">skills</span> — Tech Stack, Nền tảng &amp; Công cụ</div>
-        <div><span class="text-cyan-300 inline-block w-24">projects</span> — Danh sách dự án &amp; lab tương tác</div>
-        <div><span class="text-cyan-300 inline-block w-24">hobbies</span> — Phần cứng PC, Gaming &amp; Thể thao</div>
-        <div><span class="text-cyan-300 inline-block w-24">contact</span> — Email &amp; liên kết mạng xã hội</div>
-        <div><span class="text-cyan-300 inline-block w-24">theme</span> — Chuyển nhanh Dark / Light mode</div>
-        <div><span class="text-cyan-300 inline-block w-24">intro</span> — Phát lại intro chữ ký tay</div>
-        <div><span class="text-cyan-300 inline-block w-24">matrix</span> — Kích hoạt hiệu ứng Matrix Rain (3.6s)</div>
-        <div><span class="text-cyan-300 inline-block w-24">date</span> — Xem giờ hiện tại ở TP.HCM (GMT+7)</div>
-        <div><span class="text-cyan-300 inline-block w-24">clear</span> — Xóa sạch màn hình terminal</div>
-      </div>
-    `,
-    neofetch: () => `
-      <div class="flex flex-col sm:flex-row gap-4 text-xs leading-relaxed">
-        <pre class="text-emerald-400 font-bold select-none shrink-0">   ____  _
-  / __ \\| |
- | |  | | |
- | |  | | |
- | |__| | |____
-  \\___\\_\\______|</pre>
-        <div class="space-y-0.5 text-slate-300">
-          <div><span class="text-emerald-400 font-bold">dmir3r_</span>@<span class="text-cyan-400 font-bold">tdtu-cs</span></div>
-          <div class="text-slate-600">----------------------</div>
-          <div><span class="text-cyan-300">OS:</span> LHQ-OS v3.0 (Tech-Minimalist)</div>
-          <div><span class="text-cyan-300">Host:</span> Ton Duc Thang University (K30)</div>
-          <div><span class="text-cyan-300">Major:</span> Computer Science</div>
-          <div><span class="text-cyan-300">Stack:</span> C, C++ (STL), Python, Java, Web</div>
-          <div><span class="text-cyan-300">Cert:</span> IELTS Academic (IDP 2025)</div>
-          <div><span class="text-cyan-300">Hobby:</span> PC DIY • 3x3 Hoops • LoL / CS2</div>
-          <div class="flex gap-1.5 pt-1">
-            <span class="w-3 h-3 rounded-sm bg-emerald-400 inline-block"></span>
-            <span class="w-3 h-3 rounded-sm bg-cyan-400 inline-block"></span>
-            <span class="w-3 h-3 rounded-sm bg-amber-400 inline-block"></span>
-            <span class="w-3 h-3 rounded-sm bg-rose-400 inline-block"></span>
-            <span class="w-3 h-3 rounded-sm bg-slate-200 inline-block"></span>
-          </div>
-        </div>
-      </div>
-    `,
-    whoami: () => `
-      <div class="space-y-1 text-slate-300 border-l-2 border-emerald-500/60 pl-3">
-        <div><span class="text-slate-500">Name     :</span> <span class="text-white font-semibold">Lê Hoàng Quân (dmir3r_)</span></div>
-        <div><span class="text-slate-500">Major    :</span> <span class="text-emerald-300">Khoa học Máy tính (Computer Science) @ TDTU</span></div>
-        <div><span class="text-slate-500">Location :</span> TP. Hồ Chí Minh, Việt Nam (GMT+7)</div>
-        <div><span class="text-slate-500">Focus    :</span> <span class="text-cyan-300">Thuật toán, cấu trúc dữ liệu &amp; kỹ thuật phần mềm</span></div>
-      </div>
-    `,
-    education: () => `
-      <div class="space-y-1.5 text-slate-300">
-        <div class="text-emerald-400 font-semibold">[2026 – Hiện tại] Trường Đại học Tôn Đức Thắng (TDTU)</div>
-        <div>• Chuyên ngành: <span class="text-white">Khoa học Máy tính (Computer Science)</span></div>
-        <div>• Trọng tâm: Thuật toán, Cấu trúc dữ liệu, C/C++ (STL), Python, Java &amp; Đại số tuyến tính.</div>
-        <div class="text-cyan-300 pt-1">[04/2025] Hoàn thành chứng chỉ IELTS (IDP Vietnam).</div>
-        <div class="text-slate-400">[Trước 2026] Ăn, ngủ, ải đía, cơm ngày 3 cử.</div>
-      </div>
-    `,
-    skills: () => `
-      <div class="space-y-1.5 text-slate-300">
-        <div><span class="text-emerald-400">[Languages]  </span> C, C++ (STL), Python (NumPy), Java, HTML/CSS/JavaScript</div>
-        <div><span class="text-cyan-400">[Foundations]</span> Đại số tuyến tính, Mạng máy tính (Cisco Packet Tracer)</div>
-        <div><span class="text-amber-300">[Tools]      </span> VS Code, Visual Studio, Git &amp; GitHub</div>
-      </div>
-    `,
+    help: () => {
+      const wrap = createEl('div', 'space-y-1 text-slate-300');
+      wrap.appendChild(
+        createEl('div', 'text-emerald-400 font-semibold mb-1', 'LHQ-OS v3.0 — Danh sách lệnh khả dụng:')
+      );
+      const cmds = [
+        ['neofetch', ' — Hiển thị thông số hệ thống & ASCII art'],
+        ['whoami', ' — Thông tin tổng quan về Lê Hoàng Quân'],
+        ['education', ' — Học vấn & chuyên ngành Khoa học Máy tính'],
+        ['skills', ' — Tech Stack, Nền tảng & Công cụ'],
+        ['projects', ' — Danh sách dự án & lab tương tác'],
+        ['hobbies', ' — Phần cứng PC, Gaming & Thể thao'],
+        ['contact', ' — Email & liên kết mạng xã hội'],
+        ['theme', ' — Chuyển nhanh Dark / Light mode'],
+        ['intro', ' — Phát lại intro chữ ký tay'],
+        ['matrix', ' — Kích hoạt hiệu ứng Matrix Rain (3.6s)'],
+        ['date', ' — Xem giờ hiện tại ở TP.HCM (GMT+7)'],
+        ['clear', ' — Xóa sạch màn hình terminal'],
+      ];
+      cmds.forEach(([name, desc]) => {
+        const row = document.createElement('div');
+        row.append(
+          createEl('span', 'text-cyan-300 inline-block w-24', name),
+          document.createTextNode(desc)
+        );
+        wrap.appendChild(row);
+      });
+      return wrap;
+    },
+    neofetch: () => {
+      const wrap = createEl('div', 'flex flex-col sm:flex-row gap-4 text-xs leading-relaxed');
+      const ascii = createEl(
+        'pre',
+        'text-emerald-400 font-bold select-none shrink-0',
+        '   ____  _\n  / __ \\| |\n | |  | | |\n | |  | | |\n | |__| | |____\n  \\___\\_\\______|'
+      );
+      const info = createEl('div', 'space-y-0.5 text-slate-300');
+
+      const hostRow = document.createElement('div');
+      hostRow.append(
+        createEl('span', 'text-emerald-400 font-bold', 'dmir3r_'),
+        document.createTextNode('@'),
+        createEl('span', 'text-cyan-400 font-bold', 'tdtu-cs')
+      );
+      info.append(hostRow, createEl('div', 'text-slate-600', '----------------------'));
+
+      const specs = [
+        ['OS:', ' LHQ-OS v3.0 (Tech-Minimalist)'],
+        ['Host:', ' Ton Duc Thang University (K30)'],
+        ['Major:', ' Computer Science'],
+        ['Stack:', ' C, C++ (STL), Python, Java, Web'],
+        ['Cert:', ' IELTS Academic (IDP 2025)'],
+        ['Hobby:', ' PC DIY • 3x3 Hoops • LoL / CS2'],
+      ];
+      specs.forEach(([k, v]) => {
+        const row = document.createElement('div');
+        row.append(createEl('span', 'text-cyan-300', k), document.createTextNode(v));
+        info.appendChild(row);
+      });
+
+      const swatches = createEl('div', 'flex gap-1.5 pt-1');
+      ['bg-emerald-400', 'bg-cyan-400', 'bg-amber-400', 'bg-rose-400', 'bg-slate-200'].forEach((c) => {
+        swatches.appendChild(createEl('span', `w-3 h-3 rounded-sm ${c} inline-block`));
+      });
+      info.appendChild(swatches);
+      wrap.append(ascii, info);
+      return wrap;
+    },
+    whoami: () =>
+      buildLabeledLines(
+        [
+          ['Name     : ', 'text-slate-500', 'Lê Hoàng Quân (dmir3r_)', 'text-white font-semibold'],
+          ['Major    : ', 'text-slate-500', 'Khoa học Máy tính (Computer Science) @ TDTU', 'text-emerald-300'],
+          ['Location : ', 'text-slate-500', 'TP. Hồ Chí Minh, Việt Nam (GMT+7)'],
+          ['Focus    : ', 'text-slate-500', 'Thuật toán, cấu trúc dữ liệu & kỹ thuật phần mềm', 'text-cyan-300'],
+        ],
+        'space-y-1 text-slate-300 border-l-2 border-emerald-500/60 pl-3'
+      ),
+    education: () => {
+      const wrap = createEl('div', 'space-y-1.5 text-slate-300');
+      wrap.appendChild(
+        createEl('div', 'text-emerald-400 font-semibold', '[2026 – Hiện tại] Trường Đại học Tôn Đức Thắng (TDTU)')
+      );
+      const majorRow = document.createElement('div');
+      majorRow.append(
+        document.createTextNode('• Chuyên ngành: '),
+        createEl('span', 'text-white', 'Khoa học Máy tính (Computer Science)')
+      );
+      wrap.append(
+        majorRow,
+        createEl('div', '', '• Trọng tâm: Thuật toán, Cấu trúc dữ liệu, C/C++ (STL), Python, Java & Đại số tuyến tính.'),
+        createEl('div', 'text-cyan-300 pt-1', '[04/2025] Hoàn thành chứng chỉ IELTS (IDP Vietnam).'),
+        createEl('div', 'text-slate-400', '[Trước 2026] Ăn, ngủ, ải đía, cơm ngày 3 cử.')
+      );
+      return wrap;
+    },
+    skills: () =>
+      buildLabeledLines([
+        ['[Languages]  ', 'text-emerald-400', ' C, C++ (STL), Python (NumPy), Java, HTML/CSS/JavaScript'],
+        ['[Foundations]', 'text-cyan-400', ' Đại số tuyến tính, Mạng máy tính (Cisco Packet Tracer)'],
+        ['[Tools]      ', 'text-amber-300', ' VS Code, Visual Studio, Git & GitHub'],
+      ]),
     projects: () => {
       const list = getProjectsList();
-      if (!list.length) return `<div class="text-slate-400">Chưa có dự án nào trong projects.js.</div>`;
-      return `
-        <div class="space-y-1.5 text-slate-300">
-          ${list
-            .map((p, i) => {
-              const color = i % 2 === 0 ? 'text-emerald-400' : 'text-cyan-400';
-              return `<div><span class="${color}">${i + 1}. ${escapeHTML(resolveText(p.title))}</span> — ${escapeHTML(resolveText(p.desc))}</div>`;
-            })
-            .join('')}
-        </div>
-      `;
+      if (!list.length) {
+        return createEl('div', 'text-slate-400', 'Chưa có dự án nào trong projects.js.');
+      }
+      const wrap = createEl('div', 'space-y-1.5 text-slate-300');
+      list.forEach((p, i) => {
+        const color = i % 2 === 0 ? 'text-emerald-400' : 'text-cyan-400';
+        const row = document.createElement('div');
+        row.append(
+          createEl('span', color, `${i + 1}. ${resolveText(p.title)}`),
+          document.createTextNode(` — ${resolveText(p.desc)}`)
+        );
+        wrap.appendChild(row);
+      });
+      return wrap;
     },
-    hobbies: () => `
-      <div class="space-y-1.5 text-slate-300">
-        <div><span class="text-emerald-400">▸ Tech &amp; PC :</span> Tự build PC, tối ưu airflow &amp; nâng cấp linh kiện phần cứng.</div>
-        <div><span class="text-cyan-400">▸ Gaming    :</span> League of Legends (TFT), Monster Hunter Wilds, Counter-Strike 2.</div>
-        <div><span class="text-amber-400">▸ Sports    :</span> 3x3 Basketball &amp; Badminton.</div>
-      </div>
-    `,
-    contact: () => `
-      <div class="space-y-1 text-slate-300">
-        <div><span class="text-emerald-400">Email    :</span> lehoangquan2008@gmail.com</div>
-        <div><span class="text-cyan-400">GitHub   :</span> github.com/quanlehoaq</div>
-        <div><span class="text-cyan-400">Steam    :</span> steamcommunity.com/id/raverdepzai</div>
-        <div><span class="text-emerald-400">Instagram:</span> @hq.quann_</div>
-        <div><span class="text-cyan-400">Facebook :</span> fb.com/hpaun0</div>
-      </div>
-    `,
+    hobbies: () =>
+      buildLabeledLines([
+        ['▸ Tech & PC :', 'text-emerald-400', ' Tự build PC, tối ưu airflow & nâng cấp linh kiện phần cứng.'],
+        ['▸ Gaming    :', 'text-cyan-400', ' League of Legends (TFT), Monster Hunter Wilds, Counter-Strike 2.'],
+        ['▸ Sports    :', 'text-amber-400', ' 3x3 Basketball & Badminton.'],
+      ]),
+    contact: () =>
+      buildLabeledLines(
+        [
+          ['Email    :', 'text-emerald-400', ' lehoangquan2008@gmail.com'],
+          ['GitHub   :', 'text-cyan-400', ' github.com/quanlehoaq'],
+          ['Steam    :', 'text-cyan-400', ' steamcommunity.com/id/raverdepzai'],
+          ['Instagram:', 'text-emerald-400', ' @hq.quann_'],
+          ['Facebook :', 'text-cyan-400', ' fb.com/hpaun0'],
+        ],
+        'space-y-1 text-slate-300'
+      ),
     date: () => {
       const nowStr = new Intl.DateTimeFormat('vi-VN', {
         timeZone: 'Asia/Ho_Chi_Minh',
         dateStyle: 'full',
         timeStyle: 'medium',
       }).format(new Date());
-      return `<div class="text-cyan-300">${escapeHTML(nowStr)} (GMT+7)</div>`;
+      return createEl('div', 'text-cyan-300', `${nowStr} (GMT+7)`);
     },
     theme: () => {
       toggleTheme();
-      return `<div class="text-emerald-400">✓ Đã chuyển giao diện Dark / Light.</div>`;
+      return createEl('div', 'text-emerald-400', '✓ Đã chuyển giao diện Dark / Light.');
     },
     lang: () => {
       applyLanguage(currentLang === 'vi' ? 'en' : 'vi');
-      return `<div class="text-emerald-400">✓ Language switched to ${currentLang.toUpperCase()}.</div>`;
+      return createEl('div', 'text-emerald-400', `✓ Language switched to ${currentLang.toUpperCase()}.`);
     },
     intro: () => {
       playSignatureIntro();
-      return `<div class="text-emerald-400">✦ Replaying signature intro...</div>`;
+      return createEl('div', 'text-emerald-400', '✦ Replaying signature intro...');
     },
     matrix: () => {
       triggerMatrix();
-      return `<div class="text-emerald-400">Wake up, dmir3r_... Matrix mode activated (3.6s).</div>`;
+      return createEl('div', 'text-emerald-400', 'Wake up, dmir3r_... Matrix mode activated (3.6s).');
     },
   };
 
   const commandNames = [...Object.keys(terminalCommands), 'clear', 'echo'];
 
   function executeCommand(rawCmd) {
-    const trimmed = rawCmd.trim();
-    if (!trimmed) return;
+    const cleaned = sanitizeUserInput(rawCmd, 300);
+    if (!cleaned) return;
 
-    commandHistory.unshift(trimmed);
+    commandHistory.unshift(cleaned);
+    if (commandHistory.length > MAX_HISTORY_ENTRIES) commandHistory.pop();
     historyPointer = -1;
 
-    const lower = trimmed.toLowerCase();
+    const lower = cleaned.toLowerCase();
     if (lower === 'clear') {
-      if (terminalOutput) terminalOutput.innerHTML = '';
+      if (terminalOutput) terminalOutput.replaceChildren();
       return;
     }
 
-    let responseHTML = '';
+    let responseNode;
     if (lower.startsWith('echo ')) {
-      responseHTML = `<div class="text-slate-200">${escapeHTML(trimmed.slice(5))}</div>`;
-    } else if (terminalCommands[lower]) {
-      responseHTML = terminalCommands[lower]();
+      responseNode = createEl('div', 'text-slate-200', cleaned.slice(5));
+    } else if (Object.hasOwn(terminalCommands, lower)) {
+      responseNode = terminalCommands[lower]();
     } else {
-      responseHTML = `<div class="text-rose-400">zsh: command not found: ${escapeHTML(trimmed)}. Gõ <span class="text-cyan-300">'help'</span> để xem danh sách lệnh.</div>`;
+      responseNode = createEl('div', 'text-rose-400');
+      responseNode.append(
+        document.createTextNode(`zsh: command not found: ${cleaned}. Gõ `),
+        createEl('span', 'text-cyan-300', "'help'"),
+        document.createTextNode(' để xem danh sách lệnh.')
+      );
     }
 
-    const entry = document.createElement('div');
-    entry.className = 'space-y-1.5';
-    entry.innerHTML = `
-      <div class="flex items-center gap-2">
-        <span class="text-emerald-400 font-semibold">dmir3r_</span><span class="text-slate-500">:</span><span class="text-cyan-400">~</span><span class="text-slate-400">$</span>
-        <span class="text-slate-100">${escapeHTML(trimmed)}</span>
-      </div>
-      <div class="pl-1">${responseHTML}</div>
-    `;
-    terminalOutput?.appendChild(entry);
+    const entry = createEl('div', 'space-y-1.5');
+    const promptRow = createEl('div', 'flex items-center gap-2');
+    promptRow.append(
+      createEl('span', 'text-emerald-400 font-semibold', 'dmir3r_'),
+      createEl('span', 'text-slate-500', ':'),
+      createEl('span', 'text-cyan-400', '~'),
+      createEl('span', 'text-slate-400', '$'),
+      createEl('span', 'text-slate-100', cleaned)
+    );
+    const outputWrap = createEl('div', 'pl-1');
+    if (responseNode) outputWrap.appendChild(responseNode);
+    entry.append(promptRow, outputWrap);
+
+    if (terminalOutput) {
+      while (terminalOutput.children.length >= MAX_TERMINAL_ENTRIES) {
+        terminalOutput.firstElementChild?.remove();
+      }
+      terminalOutput.appendChild(entry);
+    }
+
     requestAnimationFrame(() => {
       if (terminalBody) terminalBody.scrollTop = terminalBody.scrollHeight;
     });
@@ -1261,7 +1614,7 @@ document.addEventListener('DOMContentLoaded', () => {
     terminalInput.addEventListener('keydown', (e) => {
       if (e.key === 'Tab') {
         e.preventDefault();
-        const cur = terminalInput.value.trim().toLowerCase();
+        const cur = sanitizeUserInput(terminalInput.value, 50).toLowerCase();
         if (!cur) return;
         const match = commandNames.find((c) => c.startsWith(cur));
         if (match) terminalInput.value = match;
@@ -1289,7 +1642,7 @@ document.addEventListener('DOMContentLoaded', () => {
   termChips.forEach((chip) => {
     chip.addEventListener('click', () => {
       const cmd = chip.getAttribute('data-cmd');
-      executeCommand(cmd);
+      if (cmd) executeCommand(cmd);
       terminalInput?.focus({ preventScroll: true });
       requestAnimationFrame(() => {
         if (terminalBody) terminalBody.scrollTop = terminalBody.scrollHeight;
@@ -1306,19 +1659,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function copyEmail() {
     const email = emailTextEl ? emailTextEl.textContent.trim() : 'lehoangquan2008@gmail.com';
     try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(email);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = email;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
+      await writeClipboardText(email);
       showToast(currentLang === 'vi' ? 'Đã sao chép email!' : 'Email copied to clipboard!');
     } catch {
       showToast('lehoangquan2008@gmail.com');
@@ -1350,14 +1691,15 @@ document.addEventListener('DOMContentLoaded', () => {
     { label: 'Chuyển giao diện Sáng / Tối (Theme)', icon: 'sun', run: () => toggleTheme() },
     { label: 'Chuyển ngôn ngữ Việt / Anh (VI / EN)', icon: 'languages', run: () => applyLanguage(currentLang === 'vi' ? 'en' : 'vi') },
     { label: 'Sao chép Email (lehoangquan2008@gmail.com)', icon: 'copy', run: () => copyEmail() },
-    { label: 'Mở GitHub (@quanlehoaq)', icon: 'github', run: () => window.open('https://github.com/quanlehoaq', '_blank', 'noopener,noreferrer') },
+    { label: 'Mở GitHub (@quanlehoaq)', icon: 'github', run: () => openSafeExternalUrl('https://github.com/quanlehoaq') },
   ];
 
   let cmdActiveIndex = 0;
   let filteredPalette = [...paletteActions];
 
   function scrollToSection(hash) {
-    const target = document.querySelector(hash);
+    if (typeof hash !== 'string' || !/^#[a-zA-Z][\w-]*$/.test(hash)) return;
+    const target = document.getElementById(hash.slice(1));
     if (target) {
       target.classList.add('is-visible');
       target.scrollIntoView({ behavior: 'smooth' });
@@ -1366,43 +1708,47 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderPalette(query = '') {
     if (!cmdResults) return;
-    const q = query.trim().toLowerCase();
+    const q = sanitizeUserInput(query, 120).toLowerCase();
     filteredPalette = q
       ? paletteActions.filter((a) => a.label.toLowerCase().includes(q))
       : [...paletteActions];
     cmdActiveIndex = 0;
 
     if (filteredPalette.length === 0) {
-      cmdResults.innerHTML = `<li class="px-4 py-6 text-center text-xs font-mono text-faint-custom">Không tìm thấy hành động phù hợp.</li>`;
+      cmdResults.replaceChildren(
+        createEl(
+          'li',
+          'px-4 py-6 text-center text-xs font-mono text-faint-custom',
+          'Không tìm thấy hành động phù hợp.'
+        )
+      );
       return;
     }
 
-    cmdResults.innerHTML = filteredPalette
-      .map(
-        (item, i) => `
-          <li>
-            <button type="button" data-cmd-idx="${i}" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm transition-colors ${
-              i === cmdActiveIndex
-                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                : 'text-body hover:bg-emerald-500/10 border border-transparent'
-            }">
-              <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0 text-emerald-400"></i>
-              <span class="truncate">${item.label}</span>
-            </button>
-          </li>
-        `
-      )
-      .join('');
+    const items = filteredPalette.map((item, i) => {
+      const li = document.createElement('li');
+      const btnClass =
+        i === cmdActiveIndex
+          ? 'w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm transition-colors bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+          : 'w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm transition-colors text-body hover:bg-emerald-500/10 border border-transparent';
 
-    safeCreateIcons();
-
-    cmdResults.querySelectorAll('button[data-cmd-idx]').forEach((btn) => {
+      const btn = createEl('button', btnClass);
+      btn.type = 'button';
+      btn.setAttribute('data-cmd-idx', String(i));
+      btn.append(
+        createLucideIcon(item.icon, 'w-4 h-4 shrink-0 text-emerald-400', 'zap'),
+        createEl('span', 'truncate', item.label)
+      );
       btn.addEventListener('click', () => {
-        const idx = Number(btn.getAttribute('data-cmd-idx'));
         closePalette();
-        filteredPalette[idx]?.run();
+        filteredPalette[i]?.run();
       });
+      li.appendChild(btn);
+      return li;
     });
+
+    cmdResults.replaceChildren(...items);
+    safeCreateIcons();
   }
 
   function openPalette() {
@@ -1498,8 +1844,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('a[href^="#"]').forEach((anchor) => {
     anchor.addEventListener('click', () => {
       const targetId = anchor.getAttribute('href');
-      if (targetId && targetId.length > 1) {
-        const target = document.querySelector(targetId);
+      if (targetId && /^#[a-zA-Z][\w-]*$/.test(targetId)) {
+        const target = document.getElementById(targetId.slice(1));
         if (target) target.classList.add('is-visible');
       }
     });
