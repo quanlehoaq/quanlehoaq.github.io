@@ -11,6 +11,20 @@
 
 window.PROJECTS = [
   {
+    title: 'Binh Pháp Kỳ Đài',
+    category: 'AI & GAME DEV',
+    date: '2026',
+    status: 'Live',
+    icon: 'brain',
+    desc: {
+      vi: 'Web chơi Cờ tướng tích hợp AI tự học qua Self-Play với Alpha-Beta & TD-Leaf(λ), hỗ trợ đấu trực tiếp trên trình duyệt hoặc backend Python/NumPy, biểu đồ tiến hóa Elo và bản đồ vị trí quân (PST).',
+      en: 'Self-learning Xiangqi (Chinese Chess) web app powered by Alpha-Beta search and TD-Leaf(λ) reinforcement learning via self-play, featuring browser/Python-NumPy engines, Elo evolution tracking, and PST heatmaps.',
+    },
+    tags: ['Python', 'NumPy', 'JavaScript', 'Alpha-Beta', 'TD-Leaf(λ)'],
+    liveUrl: 'https://dmir3r.is-a.dev/autoxiangqi.github.io/',
+    githubUrl: 'https://github.com/quanlehoaq/autoxiangqi.github.io',
+  },
+  {
     title: 'PC Cleaner by dmir3r',
     category: 'DESKTOP UTILITY',
     date: '2026',
